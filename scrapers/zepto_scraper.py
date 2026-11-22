@@ -180,6 +180,80 @@ class ZeptoScraper(BaseScraper):
         logger.info("[Zepto] Login complete — URL: %s", self.page.url)
         self._save_session()
 
+    def _dismiss_overlays(self) -> None:
+        """Close any blocking modal/popup (e.g. the periodic 'NPS Survey' dialog)
+        that overlays the Reports page and intercepts the Request Report click."""
+        # 1) Best effort: click an explicit close ("x") button on the dialog.
+        for sel in ('div[role="dialog"] button[aria-label="Close"]',
+                    'div[role="dialog"] [data-testid="CloseIcon"]',
+                    'button[aria-label="Close"]'):
+            try:
+                btn = self.page.locator(sel).first
+                if btn.count() and btn.is_visible():
+                    btn.click(timeout=3000)
+                    logger.info("[Zepto] Dismissed overlay via %s", sel)
+                    self.page.wait_for_timeout(500)
+                    break
+            except Exception:
+                pass
+        # 2) Escape key as a fallback.
+        try:
+            self.page.keyboard.press("Escape")
+            self.page.wait_for_timeout(300)
+        except Exception:
+            pass
+        # 3) Guaranteed fallback: strip any leftover MUI modal/backdrop so it can
+        #    no longer intercept pointer events. Runs BEFORE the report drawer is
+        #    opened, so it never removes the drawer we need (drawers are excluded).
+        try:
+            self.page.evaluate(
+                "() => { document.querySelectorAll("
+                "'.MuiModal-root:not(.MuiDrawer-root), .MuiBackdrop-root, "
+                "div[role=\"dialog\"], [class*=\"minimizableOverlay\"]')"
+                ".forEach(e => e.remove());"
+                " document.body.style.overflow = 'auto'; }"
+            )
+            self.page.wait_for_timeout(300)
+        except Exception:
+            pass
+
+    def _click_request_report(self) -> None:
+        """Click 'Request Report', clearing any overlay (NPS survey dialog or its
+        minimised floating widget) that re-appears and intercepts the click."""
+        btn = 'button:has-text("Request Report")'
+        last = None
+        for attempt in range(1, 5):
+            self._dismiss_overlays()
+            try:
+                self.page.locator(btn).first.click(timeout=8000)
+                return
+            except Exception as e:
+                last = e
+                logger.info("[Zepto] Request Report click blocked (attempt %d/4) — "
+                            "re-dismissing overlays and retrying", attempt)
+                self.page.wait_for_timeout(1000)
+        raise RuntimeError(f"Could not click Request Report after overlay dismissal: {last}")
+
+    def _download_from_row(self, row, output_path) -> None:
+        """Click a report row's Download button and save the file, clearing any
+        overlay that re-appears (the poll loop reloads the page, re-spawning the
+        NPS survey/minimised widget) and retrying."""
+        last = None
+        for attempt in range(1, 4):
+            self._dismiss_overlays()
+            try:
+                with self.page.expect_download(timeout=30_000) as dl_info:
+                    row.locator('button:has-text("Download")').first.click(timeout=8000)
+                dl_info.value.save_as(str(output_path))
+                logger.info("[Zepto] Saved to %s", output_path)
+                return
+            except Exception as e:
+                last = e
+                logger.info("[Zepto] Download click blocked (attempt %d/3) — "
+                            "re-dismissing overlays and retrying", attempt)
+                self.page.wait_for_timeout(1000)
+        raise RuntimeError(f"Could not download report after overlay dismissal: {last}")
+
     # ------------------------------------------------------------------
     # Report download
     # ------------------------------------------------------------------
@@ -197,9 +271,9 @@ class ZeptoScraper(BaseScraper):
         self.page.wait_for_load_state("networkidle")
         self.page.wait_for_timeout(1500)
 
-        # --- Click Request Report ---
+        # --- Click Request Report (clears any blocking NPS/survey overlay) ---
         logger.info("[Zepto] Clicking Request Report")
-        self.page.locator('button:has-text("Request Report")').first.click()
+        self._click_request_report()
         self.page.wait_for_timeout(1500)
 
         # --- Select Sales_F from MUI drawer dropdown ---
@@ -264,11 +338,7 @@ class ZeptoScraper(BaseScraper):
             raise RuntimeError(f"No SALES report row found for {date_display} after {max_poll} poll attempts (~15 min).")
 
         output_path = self.portal_data_path / f"zepto_sales_{date_iso}.xlsx"
-        with self.page.expect_download() as dl_info:
-            download_row.locator('button:has-text("Download")').click()
-
-        dl_info.value.save_as(str(output_path))
-        logger.info("[Zepto] Saved to %s", output_path)
+        self._download_from_row(download_row, output_path)
 
         # Upload to Google Drive: SolaraDashboard Reports / YYYY-MM / Zepto /
         upload_to_drive(portal="Zepto", report_date=report_date, file_path=output_path)
@@ -297,9 +367,9 @@ class ZeptoScraper(BaseScraper):
         self.page.wait_for_load_state("networkidle")
         self.page.wait_for_timeout(1500)
 
-        # --- Click Request Report ---
+        # --- Click Request Report (clears any blocking NPS/survey overlay) ---
         logger.info("[Zepto] Clicking Request Report (inventory)")
-        self.page.locator('button:has-text("Request Report")').first.click()
+        self._click_request_report()
         self.page.wait_for_timeout(1500)
 
         # --- Select Vendor Inventory_F from MUI drawer dropdown ---
@@ -352,10 +422,7 @@ class ZeptoScraper(BaseScraper):
 
         output_path = self.portal_data_path / f"zepto_soh_{date_iso}.xlsx"
         try:
-            with self.page.expect_download(timeout=60_000) as dl_info:
-                download_row.locator('button:has-text("Download")').click()
-            dl_info.value.save_as(str(output_path))
-            logger.info("[Zepto] Inventory SOH saved to %s", output_path)
+            self._download_from_row(download_row, output_path)
             upload_to_drive(portal="Zepto", report_date=report_date, file_path=output_path)
             return output_path
         except Exception as exc:
