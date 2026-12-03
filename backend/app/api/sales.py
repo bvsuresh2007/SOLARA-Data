@@ -872,8 +872,13 @@ def portal_daily_sales(
             )
 
     # 5d. Latest Flipkart portal_stock from inventory snapshots (ATP dump).
+    # Flipkart Alpha (`flipkart`) and Flipkart Minutes (`flipkart_minutes`) hold
+    # separate stock, so read the selected Flipkart portal's own snapshots.
+    flipkart_stock_portal = (
+        "flipkart_minutes" if not is_all_portals and portal.lower() == "flipkart_minutes" else "flipkart"
+    )
     flipkart_stock_map: dict[int, float | None] = {}
-    flipkart_portal = db.query(Portal).filter(func.lower(Portal.name) == "flipkart").first()
+    flipkart_portal = db.query(Portal).filter(func.lower(Portal.name) == flipkart_stock_portal).first()
     if flipkart_portal and product_ids:
         fk_latest_sq = (
             db.query(
