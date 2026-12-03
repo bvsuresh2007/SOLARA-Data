@@ -14,11 +14,14 @@ const MONTH_NAMES = [
   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
+// Matched by substring in insertion order, so "Flipkart Minutes" must come
+// before "Flipkart" or Minutes would pick up the Alpha colour.
 const PORTAL_COLORS: Record<string, string> = {
   Swiggy:   "bg-orange-900/40 text-orange-300",
   Blinkit:  "bg-blue-900/40 text-blue-300",
   Amazon:   "bg-green-900/40 text-green-300",
   Zepto:    "bg-purple-900/40 text-purple-300",
+  "Flipkart Minutes": "bg-amber-900/40 text-amber-300",
   Flipkart: "bg-yellow-900/40 text-yellow-300",
   Myntra:   "bg-pink-900/40 text-pink-300",
 };

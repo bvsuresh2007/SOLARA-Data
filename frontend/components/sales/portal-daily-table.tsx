@@ -154,7 +154,8 @@ export function PortalDailyTable({ data, loading }: Props) {
 
   const showSwiggyStock   = portal_name.toLowerCase() === "swiggy";
   const showZeptoStock    = portal_name.toLowerCase() === "zepto";
-  const showFlipkartStock = portal_name.toLowerCase() === "flipkart";
+  // portal_name is the display name: "Flipkart Alpha" or "Flipkart Minutes" (or the older "Flipkart").
+  const showFlipkartStock = portal_name.toLowerCase().startsWith("flipkart");
   const showBlinkitStock  = portal_name.toLowerCase() === "blinkit";
   const showAmazonStock   = portal_name.toLowerCase() === "amazon";
   const showDoc = showSwiggyStock || showZeptoStock || showFlipkartStock || showBlinkitStock || showAmazonStock;
