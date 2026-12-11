@@ -182,6 +182,18 @@ def _fc():
     return str(st)
 
 
+def _sourcing():
+    # Recoded-ASIN fallback: pull SOURCING-view sales for ASINs the normal Amazon
+    # reports don't return (e.g. SOL-INS-TUM-252). Reuse-first + capped new raises,
+    # so it never blocks Amazon's single-at-a-time GET_VENDOR_SALES_REPORT queue;
+    # reports raised on one run are reused/ingested on a later run.
+    from scrapers.amazon_sourcing_sync import sync
+    r = sync(max_new=2, max_polls=10, interval=15)  # ~2.5 min per new report; reuse is instant
+    ok = sum(1 for v in r.values() if v.startswith("ok"))
+    pend = sum(1 for v in r.values() if v.startswith("pending"))
+    return f"{ok}ingested/{pend}pending of {len(r)}d"
+
+
 def _run_portal(name):
     """Run one browser scraper's scrape+ingest IN THIS process (subprocess mode)."""
     if name == "amazon_pi":
@@ -224,7 +236,7 @@ if CHECK:
     for m in ("scrapers.amazon_sp_api_scraper", "scrapers.hourly_shopify_sync",
               "scrapers.blinkit_scraper", "scrapers.swiggy_scraper", "scrapers.zepto_scraper",
               "scrapers.atlas_wh_stock_sync", "scrapers.amazon_pi_scraper",
-              "scrapers.amazon_inventory_sync", "ingest_daily"):
+              "scrapers.amazon_inventory_sync", "scrapers.amazon_sourcing_sync", "ingest_daily"):
         try:
             importlib.import_module(m)
             _say(f"  import OK: {m}")
@@ -242,6 +254,7 @@ step("zepto", lambda: _subprocess_portal("zepto"))
 step("atlas_wh", _atlas)
 step("amazon_pi", lambda: _subprocess_portal("amazon_pi"))
 step("datakiosk_fc", _fc)
+step("amazon_sourcing", _sourcing)
 
 summary = " | ".join(f"{k}={v}" for k, v in results.items())
 if not CHECK:
