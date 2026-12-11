@@ -600,9 +600,11 @@ class AmazonSPAPIScraper:
             logger.warning("findExistingReports(%s) failed: %s", report_type, e)
             return []
         rank = {"DONE": 0, "IN_PROGRESS": 1, "IN_QUEUE": 2}
+        # The reports LIST returns dataStart/EndTime as '...+00:00' while we pass
+        # '...Z'; compare only the second-precision instant (first 19 chars).
         out = [r for r in reports
-               if r.get("dataStartTime") == start_time
-               and r.get("dataEndTime") == end_time
+               if (r.get("dataStartTime") or "")[:19] == start_time[:19]
+               and (r.get("dataEndTime") or "")[:19] == end_time[:19]
                and r.get("processingStatus") in rank]
         out.sort(key=lambda r: rank[r["processingStatus"]])
         return out

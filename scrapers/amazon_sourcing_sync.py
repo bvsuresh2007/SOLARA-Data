@@ -17,10 +17,12 @@ Usage:
   python -m scrapers.amazon_sourcing_sync --dry-run        # reuse-only, never raises
   python -m scrapers.amazon_sourcing_sync 2026-12-01 2026-12-05
 """
+import json
 import logging
 import sys
 import time
 from datetime import date, timedelta
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -31,9 +33,29 @@ logging.basicConfig(level=logging.INFO,
                     stream=sys.stderr)
 logger = logging.getLogger("scrapers.amazon_sourcing_sync")
 
+# Days already pulled + ingested, so the daily sync doesn't re-raise a report for
+# them (the 12h report-reuse window can't dedupe across days).
+CHECKED_FILE = Path("data/raw/amazon_sp_api/.sourcing_checked.json")
+
+
+def _load_checked() -> set:
+    try:
+        return set(json.loads(CHECKED_FILE.read_text()))
+    except Exception:
+        return set()
+
+
+def _save_checked(s: set) -> None:
+    try:
+        CHECKED_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CHECKED_FILE.write_text(json.dumps(sorted(s)))
+    except Exception:
+        pass
+
 
 def sync(start_day=None, end_day=None, lag_days: int = 2, back_days: int = 7,
-         max_new: int = 2, dry_run: bool = False) -> dict:
+         max_new: int = 2, dry_run: bool = False,
+         max_polls: int = 30, interval: int = 20, force: bool = False) -> dict:
     from scrapers.amazon_sp_api_scraper import AmazonSPAPIScraper
     from ingest_daily import ingest_amazon_sourcing
 
@@ -45,12 +67,19 @@ def sync(start_day=None, end_day=None, lag_days: int = 2, back_days: int = 7,
         end = date.fromisoformat(end)
 
     scraper = AmazonSPAPIScraper()
+    checked = _load_checked()
     results, new_raised = {}, 0
     d = end  # newest day first (freshest data); older days reuse if already queued
     while d >= start:
+        di = d.isoformat()
+        if di in checked and not force:
+            results[di] = "already-pulled"
+            d -= timedelta(days=1)
+            continue
         allow_raise = (not dry_run) and (new_raised < max_new)
         try:
-            res = scraper.pull_sourcing_sales(d, raise_if_absent=allow_raise)
+            res = scraper.pull_sourcing_sales(d, max_polls=max_polls, interval=interval,
+                                              raise_if_absent=allow_raise)
         except Exception as e:
             res = {"status": "error", "error": str(e)}
         st = res.get("status")
@@ -59,7 +88,8 @@ def sync(start_day=None, end_day=None, lag_days: int = 2, back_days: int = 7,
                 new_raised += 1
             rows = res.get("rows") or []
             n = ingest_amazon_sourcing(d, rows)
-            results[d.isoformat()] = f"ok({res.get('source')}) rows={len(rows)} upserted={n}"
+            checked.add(di); _save_checked(checked)
+            results[di] = f"ok({res.get('source')}) rows={len(rows)} upserted={n}"
         elif st == "pending":
             if res.get("raised"):
                 new_raised += 1
