@@ -206,6 +206,102 @@ def ingest_amazon_sp_api(report_date):
         db.close()
 
 
+def ingest_amazon_sourcing(report_date, rows, keep_days: int = 30):
+    """Ingest SOURCING-view fallback sales for ASINs the normal Amazon reports have
+    NOT returned recently (recoded ASINs). `rows` come from
+    AmazonSPAPIScraper.pull_sourcing_sales(): ordered_units = shipped units, revenue 0.
+
+    Guardrails:
+      - keep-rule: only ingest an ASIN whose product has NO normal Amazon sales row
+        (data_source='sp_api') in the trailing `keep_days` days, so a normally
+        reporting SKU is never shadowed by a shipped-only fallback figure.
+      - precedence: a sourcing row NEVER overwrites a real 'sp_api' row for the same
+        (portal, product, day); it only inserts where absent, or refreshes an earlier
+        sourcing row.
+    Returns the number of rows upserted.
+    """
+    from datetime import timedelta
+    from backend.app.models.sales import ProductPortalMapping
+
+    if isinstance(report_date, str):
+        report_date = date.fromisoformat(report_date)
+    if not rows:
+        print("  [amazon_sourcing] no rows"); return 0
+
+    db = SessionLocal()
+    try:
+        amazon_portal = db.query(Portal).filter(Portal.name.ilike("%amazon%")).filter(~Portal.name.ilike("%pi%")).first()
+        if not amazon_portal:
+            print("  [amazon_sourcing] Amazon portal not found in DB"); return 0
+        aid = amazon_portal.id
+
+        mappings = db.query(ProductPortalMapping).filter(ProductPortalMapping.portal_id == aid).all()
+        asin_to_product = {str(m.portal_sku).strip(): m.product_id for m in mappings if m.portal_sku}
+
+        # keep-rule: products that already report via the normal Amazon reports in the window
+        since = report_date - timedelta(days=keep_days)
+        normal_pids = {r[0] for r in db.query(DailySales.product_id).filter(
+            DailySales.portal_id == aid,
+            DailySales.data_source == "sp_api",
+            DailySales.sale_date >= since,
+            DailySales.sale_date <= report_date,
+        ).distinct().all()}
+
+        daily_rows, skipped_map, skipped_normal = [], 0, 0
+        for r in rows:
+            asin = str(r.get("asin", "")).strip()
+            units = int(float(r.get("ordered_units", 0) or 0))   # shipped stands in for ordered
+            if units <= 0:
+                continue
+            pid = asin_to_product.get(asin)
+            if not pid:
+                skipped_map += 1; continue
+            if pid in normal_pids:
+                skipped_normal += 1; continue   # reports normally - leave it to the 1P path
+            daily_rows.append({
+                "portal_id": aid, "product_id": pid, "sale_date": report_date,
+                "units_sold": units, "revenue": 0, "asp": None,
+                "data_source": "sp_api_sourcing",
+            })
+
+        # collapse multiple ASINs mapping to one product
+        agg = {}
+        for r in daily_rows:
+            key = (r["portal_id"], r["product_id"], r["sale_date"])
+            if key in agg:
+                agg[key]["units_sold"] += r["units_sold"]
+            else:
+                agg[key] = dict(r)
+        daily_rows = list(agg.values())
+
+        upserted = 0
+        for i in range(0, len(daily_rows), BATCH):
+            batch = daily_rows[i:i + BATCH]
+            db.execute(insert(DailySales).values(batch).on_conflict_do_update(
+                index_elements=["portal_id", "product_id", "sale_date"],
+                set_={
+                    "units_sold": insert(DailySales).excluded.units_sold,
+                    "revenue": insert(DailySales).excluded.revenue,
+                    "asp": insert(DailySales).excluded.asp,
+                    "data_source": insert(DailySales).excluded.data_source,
+                },
+                # never clobber a real 1P row; only refresh an existing sourcing row
+                where=(DailySales.data_source == "sp_api_sourcing"),
+            ))
+            upserted += len(batch)
+        db.commit()
+        print(f"  [amazon_sourcing] {report_date}: upserted={upserted} "
+              f"(skipped {skipped_map} unmapped, {skipped_normal} report-normally)")
+        return upserted
+    except Exception as e:
+        db.rollback()
+        print(f"  [amazon_sourcing] ERROR: {e}")
+        import traceback; traceback.print_exc()
+        return 0
+    finally:
+        db.close()
+
+
 def ingest_amazon_inventory(report_date):
     """Ingest Amazon SP-API inventory CSV (FC stock + Open PO) into inventory_snapshots."""
     import pandas as pd
