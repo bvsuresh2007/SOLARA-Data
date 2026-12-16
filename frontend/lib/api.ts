@@ -5,7 +5,14 @@ import {
   MOCK_INVENTORY, MOCK_LOW_STOCK, MOCK_ACTION_ITEMS,
 } from "./mock-data";
 
-const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+// Where API calls go, depending on where this code runs:
+//   • Server (server components / SSR): straight to the backend, with the
+//     server-only API key. BACKEND_URL / BACKEND_API_KEY never reach the browser.
+//   • Browser: the same-origin proxy at /api/backend, which checks the session
+//     and injects the key server-side. The browser holds neither the key nor the
+//     backend URL.
+const SERVER_BASE = (process.env.BACKEND_URL ?? "http://localhost:8000").replace(/\/+$/, "");
+const BROWSER_BASE = "/api/backend";
 
 /** Map of API paths to mock fallback data */
 const MOCK_MAP: Record<string, unknown> = {
@@ -27,14 +34,23 @@ const MOCK_MAP: Record<string, unknown> = {
 };
 
 async function get<T>(path: string, params?: Record<string, string | number | undefined>): Promise<T> {
-  const url = new URL(`${BASE}${path}`);
+  const isServer = typeof window === "undefined";
+  const base = isServer ? SERVER_BASE : `${window.location.origin}${BROWSER_BASE}`;
+  const url = new URL(`${base}${path}`);
   if (params) {
     Object.entries(params).forEach(([k, v]) => {
       if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
     });
   }
+  const headers: Record<string, string> = {};
+  if (isServer) {
+    // Server-only: attach the backend key. Non-NEXT_PUBLIC env is stripped from
+    // the browser bundle, so this value never ships to the client.
+    const key = process.env.BACKEND_API_KEY;
+    if (key) headers["x-api-key"] = key;
+  }
   try {
-    const res = await fetch(url.toString(), { cache: "no-store" });
+    const res = await fetch(url.toString(), { cache: "no-store", headers });
     if (!res.ok) throw new Error(`API error ${res.status}: ${path}`);
     return res.json();
   } catch {

@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import type { PortalSkuGap, Product } from "@/lib/api"
 
-const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
+const BASE = "/api/backend"; // same-origin BFF proxy (see app/api/backend/[...path])
 
 type Step = "form" | "confirm"
 
