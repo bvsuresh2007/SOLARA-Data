@@ -31,6 +31,14 @@ class Settings(BaseSettings):
     # EMPTY = auth disabled (open), so local/dev keeps working unchanged.
     dashboard_api_keys: str = Field(default="", alias="DASHBOARD_API_KEYS")
 
+    # Enforcement switch for the key.
+    #   False (default): a request is also allowed through when it carries a
+    #     trusted browser Origin (today's posture) — safe during rollout.
+    #   True: the Origin allowance is dropped, so EVERY /api call must present a
+    #     valid key. Flip to True only after the dashboard UI calls /api through
+    #     its server-side proxy (which holds a key); direct browser calls then 401.
+    require_api_key: bool = Field(default=False, alias="REQUIRE_API_KEY")
+
     # Browser origins allowed to call /api without a key (the dashboard UI) and
     # used for CORS. Comma-separated.
     allowed_origins: str = Field(

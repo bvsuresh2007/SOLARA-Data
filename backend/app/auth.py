@@ -7,17 +7,19 @@ Model
   ``Authorization: Bearer <key>``, matched against the allowlist in
   ``DASHBOARD_API_KEYS``. Entries are per-person ``label:key`` so each call is
   attributable to an owner (logged) and a key can be revoked individually.
-- The existing browser dashboard calls /api directly with no key; it is let
-  through when its request carries one of the trusted browser ``Origin`` values
-  (the same set used for CORS), so the UI keeps working.
+- The browser dashboard reaches /api through its own server-side proxy
+  (Next.js ``/api/backend/*``), which holds a key — so in production it
+  authenticates like any other programmatic consumer. While enforcement is off,
+  a request carrying a trusted browser ``Origin`` is also allowed, so a UI that
+  still calls /api directly keeps working during rollout.
 - If no keys are configured (``DASHBOARD_API_KEYS`` empty), auth is disabled and
   /api is open — preserving local/dev behaviour unchanged.
 
-Caveat: an ``Origin`` header is browser-set and can be spoofed by a non-browser
-client, so the origin allowance is not a hard guarantee. It preserves today's
-posture (CORS-only) while adding a real key path for programmatic consumers.
-Hardening path: route the UI through a server-side proxy (BFF) that holds the
-key, then remove the origin allowance so every /api call needs a key.
+Enforcement: an ``Origin`` header is browser-set and can be spoofed by a
+non-browser client, so the origin allowance is not a hard guarantee. Setting
+``REQUIRE_API_KEY=True`` drops the origin allowance entirely, so every /api call
+must present a valid key. Roll out in that order: configure the proxy's key,
+confirm the dashboard works through it, then flip ``REQUIRE_API_KEY`` on.
 """
 import logging
 
@@ -57,9 +59,14 @@ async def require_api_key(request: Request) -> None:
                     key_map[provided], request.method, request.url.path)
         return
 
-    origin = request.headers.get("origin", "")
-    if origin and origin in set(settings.allowed_origin_list()):
-        return  # trusted browser dashboard (see module docstring caveat)
+    # Origin allowance: only honoured while enforcement is OFF. An Origin header
+    # is browser-set and spoofable, so once REQUIRE_API_KEY=True this bypass is
+    # removed and every /api call must present a valid key (the dashboard reaches
+    # /api through its server-side proxy, which holds a key).
+    if not settings.require_api_key:
+        origin = request.headers.get("origin", "")
+        if origin and origin in set(settings.allowed_origin_list()):
+            return  # trusted browser dashboard (see module docstring caveat)
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,

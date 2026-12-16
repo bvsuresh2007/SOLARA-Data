@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/select";
 import { NavTabs } from "@/components/ui/nav-tabs";
 
-const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const BASE = "/api/backend"; // same-origin BFF proxy (see app/api/backend/[...path])
 
 // ─── Portal file upload types ────────────────────────────────────────────────
 

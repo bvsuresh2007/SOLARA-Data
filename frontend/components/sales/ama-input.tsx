@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import type { AMAResponse } from "@/lib/api";
 
-const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const BASE = "/api/backend"; // same-origin BFF proxy (see app/api/backend/[...path])
 
 interface Props {
   startDate?: string;

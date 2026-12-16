@@ -7,7 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge"
 import type { PortalImportHealth, ImportFailure } from "@/lib/api"
 
-const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
+const BASE = "/api/backend"; // same-origin BFF proxy (see app/api/backend/[...path])
 
 function formatDate(iso: string | null): string {
   if (!iso) return "Never"
