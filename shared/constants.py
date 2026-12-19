@@ -12,7 +12,8 @@ PORTAL_AMAZON   = "amazon"
 PORTAL_ZEPTO    = "zepto"
 PORTAL_SHOPIFY  = "shopify"
 PORTAL_MYNTRA   = "myntra"
-PORTAL_FLIPKART = "flipkart"
+PORTAL_FLIPKART = "flipkart"                   # displayed as "Flipkart Alpha"
+PORTAL_FLIPKART_MINUTES = "flipkart_minutes"   # Flipkart's quick-commerce storefront
 
 ALL_PORTALS = [
     PORTAL_SWIGGY,
@@ -22,6 +23,7 @@ ALL_PORTALS = [
     PORTAL_SHOPIFY,
     PORTAL_MYNTRA,
     PORTAL_FLIPKART,
+    PORTAL_FLIPKART_MINUTES,
 ]
 
 # ---------------------------------------------------------------------------

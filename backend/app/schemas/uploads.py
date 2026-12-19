@@ -76,7 +76,7 @@ FILE_TYPE_META: dict[str, dict] = {
     },
     UploadFileType.FLIPKART_KITCHEN: {
         "label": "Flipkart Kitchen Sales",
-        "description": "Flipkart Kitchen daily sales report. Columns: order_date_key, fsn, units, gmv. Accepts .csv or .xlsx.",
+        "description": "Flipkart Kitchen daily sales report. Columns: order_date_key, fsn, units, gmv, business_type (\"Sum of units\" / \"Sum of gmv\" pivot exports also accepted). Rows are split by business_type: HYPERLOCAL goes to Flipkart Minutes, the rest to Flipkart Alpha. Accepts .csv or .xlsx.",
         "target_tables": ["daily_sales"],
     },
     UploadFileType.FLIPKART_APPLIANCES_ATP: {

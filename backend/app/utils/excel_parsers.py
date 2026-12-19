@@ -756,13 +756,33 @@ def parse_flipkart_appliances(content: bytes, filename: str) -> list[dict]:
         os.unlink(path)
 
 
+# Flipkart's `business_type` says which storefront sold the unit. HYPERLOCAL is
+# Flipkart Minutes (quick commerce); everything else (in practice FLIPKART) is
+# the regular marketplace, shown on the dashboard as "Flipkart Alpha".
+_FLIPKART_MINUTES_BUSINESS_TYPES = {"HYPERLOCAL"}
+
+
+def _flipkart_portal_for(business_type: Any) -> str:
+    bt = str(business_type or "").strip().upper()
+    return "flipkart_minutes" if bt in _FLIPKART_MINUTES_BUSINESS_TYPES else "flipkart"
+
+
 def parse_flipkart_kitchen(content: bytes, filename: str) -> list[dict]:
     """
     Flipkart Kitchen daily sales report.
 
-    Expected columns: order_date_key, fsn, units, gmv,
+    Expected columns: order_date_key, fsn, units, gmv, business_type,
     title, analytic_vertical, brand, seller_id, seller_name,
-    business_type, tagging, alpha_flag, service_profile, lid.
+    tagging, alpha_flag, service_profile, lid.
+
+    Rows are routed by ``business_type``: HYPERLOCAL -> ``flipkart_minutes``,
+    anything else -> ``flipkart`` (Alpha). A file without ``business_type`` is
+    rejected rather than loaded, because it cannot be split and loading it would
+    put Minutes sales under Alpha.
+
+    Flipkart also sends pivot-table exports of the same report, where the
+    measures are headed "Sum of units" / "Sum of gmv" and the last row is a
+    "Grand Total"; both shapes are accepted.
     """
     suffix = os.path.splitext(filename)[1] or ".csv"
     path = _write_temp(content, suffix)
@@ -770,22 +790,29 @@ def parse_flipkart_kitchen(content: bytes, filename: str) -> list[dict]:
         df = _clean(_read_file(path))
         # Normalise column names to lowercase for robust matching
         df.columns = [str(c).strip().lower() for c in df.columns]
-        _require_columns(df, ["order_date_key", "fsn", "units"], "flipkart_kitchen")
+        # Pivot exports: take "Sum of units"/"Sum of gmv" only when the plain
+        # column is absent, so a file carrying both never ends up with two.
+        for plain, pivot in (("units", "sum of units"), ("gmv", "sum of gmv")):
+            if plain not in df.columns and pivot in df.columns:
+                df = df.rename(columns={pivot: plain})
+        df = df.loc[:, ~df.columns.duplicated()]
+        _require_columns(df, ["order_date_key", "fsn", "units", "business_type"], "flipkart_kitchen")
         rows = []
         for row in df.to_dict("records"):
-            fsn = str(row.get("fsn", "")).strip()
-            if not fsn or fsn in ("nan", ""):
+            fsn = str(row.get("fsn") or "").strip()
+            if not fsn or fsn.lower() in ("nan", "none"):
                 continue
-            raw_date = row.get("order_date_key")
+            # Excel stores 20261101 as 20261101.0
+            raw_date = str(row.get("order_date_key") or "").strip().removesuffix(".0")
             # Try YYYY-MM-DD then YYYYMMDD
             sale_date = _parse_date_ymd(raw_date)
             if sale_date is None:
                 try:
-                    sale_date = datetime.strptime(str(raw_date).strip(), "%Y%m%d").date()
-                except Exception:
-                    continue
+                    sale_date = datetime.strptime(raw_date, "%Y%m%d").date()
+                except ValueError:
+                    continue                     # e.g. the pivot's "Grand Total" row
             rows.append({
-                "portal": "flipkart",
+                "portal": _flipkart_portal_for(row.get("business_type")),
                 "sale_date": sale_date,
                 "portal_product_id": fsn,
                 "city": "",
