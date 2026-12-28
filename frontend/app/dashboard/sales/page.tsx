@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
 import type {
   SalesSummary, SalesByDimension, SalesTrend,
-  Portal, PortalDailyResponse, SalesByCategory,
+  Portal, PortalGroup, PortalDailyResponse, SalesByCategory,
 } from "@/lib/api";
 import { format, differenceInCalendarDays, subDays } from "date-fns";
 
@@ -42,6 +42,7 @@ function SalesContent() {
   const portalId    = portalIdStr ? Number(portalIdStr) : undefined;
 
   const [portals,       setPortals]       = useState<Portal[]>([]);
+  const [portalGroups,  setPortalGroups]  = useState<PortalGroup[]>([]);
   const [summary,       setSummary]       = useState<SalesSummary | null>(null);
   const [byPortal,      setByPortal]      = useState<SalesByDimension[]>([]);
   const [trend,         setTrend]         = useState<SalesTrend[]>([]);
@@ -102,15 +103,19 @@ function SalesContent() {
         api.salesByProduct({ ...fp, limit: 1, sort_by: "units" }), // 5
         api.salesByCategory(fp),                                    // 6
         api.salesByCity(fp),                                        // 7
-        ...(prevFp ? [api.salesSummary(prevFp)] : []),              // 8 (optional)
+        api.portalGroups(),                                         // 8
+        ...(prevFp ? [api.salesSummary(prevFp)] : []),              // 9 (optional)
       ];
 
       const results = await Promise.allSettled(promises);
 
-      const [portalsRes, summaryRes, byPortalRes, trendRes, topRevRes, topUnitsRes, byCategoryRes, byCityRes] = results;
-      const prevSummaryRes = prevFp ? results[8] : undefined;
+      const [portalsRes, summaryRes, byPortalRes, trendRes, topRevRes, topUnitsRes, byCategoryRes, byCityRes, portalGroupsRes] = results;
+      const prevSummaryRes = prevFp ? results[9] : undefined;
 
       if (portalsRes.status    === "fulfilled") setPortals(portalsRes.value as Portal[]);
+      // A failure here is deliberately quiet: the dropdown simply offers no
+      // cumulative entries, which is how it behaved before they existed.
+      if (portalGroupsRes?.status === "fulfilled") setPortalGroups(portalGroupsRes.value as PortalGroup[]);
       if (summaryRes.status    === "fulfilled") setSummary(summaryRes.value as SalesSummary);
       if (byPortalRes.status   === "fulfilled") setByPortal(byPortalRes.value as SalesByDimension[]);
       if (trendRes.status      === "fulfilled") setTrend(trendRes.value as SalesTrend[]);
@@ -148,9 +153,15 @@ function SalesContent() {
     if (!portals.length) return;
     setDailyLoading(true);
     try {
-      const portalSlug = portalId
-        ? portals.find(p => p.id === portalId)?.name ?? "all"
-        : "all";
+      // A negative portalId is a portal GROUP; /portal-daily takes the id
+      // itself, not a name slug. Looking it up in `portals` would miss and
+      // fall back to "all", quietly widening the table to every portal while
+      // the KPIs above it stayed scoped to the group.
+      const portalSlug = portalId && portalId < 0
+        ? String(portalId)
+        : portalId
+          ? portals.find(p => p.id === portalId)?.name ?? "all"
+          : "all";
       setDailyData(await api.portalDaily({
         portal: portalSlug,
         ...(startDate  ? { start_date: startDate } : {}),
@@ -173,7 +184,7 @@ function SalesContent() {
         <NavTabs />
       </header>
 
-      <SalesFilters portals={portals} latestDate={latestDate} />
+      <SalesFilters portals={portals} portalGroups={portalGroups} latestDate={latestDate} />
 
       {error && (
         <div className="rounded-lg border border-red-800 bg-red-950/30 px-4 py-3 text-sm text-red-400">{error}</div>

@@ -62,6 +62,10 @@ async function get<T>(path: string, params?: Record<string, string | number | un
 
 // ---------- Types ----------
 export interface Portal   { id: number; name: string; display_name: string; is_active: boolean }
+/** A dropdown entry that selects several portals at once. `id` is NEGATIVE so
+ *  it can never collide with a real portals.id — see _PORTAL_GROUPS in
+ *  backend/app/api/sales.py. */
+export interface PortalGroup { id: number; display_name: string; member_ids: number[]; member_names: string[] }
 export interface City     { id: number; name: string; state?: string; region?: string }
 export interface Product  { id: number; sku_code: string; product_name: string; unit_type?: string }
 
@@ -234,6 +238,7 @@ export interface ScrapingLog {
 // ---------- API calls ----------
 export const api = {
   portals:       ()                                    => get<Portal[]>("/api/metadata/portals"),
+  portalGroups:  ()                                    => get<PortalGroup[]>("/api/sales/portal-groups"),
   cities:        ()                                    => get<City[]>("/api/metadata/cities"),
   products:      ()                                    => get<Product[]>("/api/sales/products"),
   scrapingLogs:  (limit = 20)                          => get<ScrapingLog[]>("/api/metadata/scraping-logs", { limit }),

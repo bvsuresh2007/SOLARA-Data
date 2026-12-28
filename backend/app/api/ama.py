@@ -258,7 +258,28 @@ def ask_question(body: AMARequest, db: Session = Depends(get_db)):
         context_parts.append(f"Date range starts from: {body.start_date}")
     if body.end_date:
         context_parts.append(f"Date range ends at: {body.end_date}")
-    if body.portal_id:
+    if body.portal_id and body.portal_id < 0:
+        # A negative id is a portal GROUP (see _PORTAL_GROUPS in api/sales.py),
+        # e.g. -1 = All Flipkart. Resolving it here matters: a Portal lookup on
+        # a negative id finds nothing, so without this the filter would be
+        # dropped and AMA would answer across every portal while the dashboard
+        # beside it showed one marketplace.
+        from .sales import _PORTAL_GROUPS  # local import: avoids a router cycle
+
+        grp = _PORTAL_GROUPS.get(body.portal_id)
+        if grp:
+            label, member_names = grp
+            members = db.query(Portal).filter(Portal.name.in_(member_names)).all()
+            if members:
+                listed = ", ".join(f"'{p.name}' (id={p.id})" for p in members)
+                context_parts.append(
+                    f"Currently selected portal group: '{label}' - this covers "
+                    f"SEVERAL portals and must be filtered with "
+                    f"portal_id IN ({', '.join(str(p.id) for p in members)}). "
+                    f"Members: {listed}. Aggregate across them unless the "
+                    f"question asks for a per-portal breakdown."
+                )
+    elif body.portal_id:
         portal = db.query(Portal).filter(Portal.id == body.portal_id).first()
         if portal:
             context_parts.append(
