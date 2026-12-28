@@ -86,7 +86,7 @@ def validate_sql_readonly(sql: str) -> tuple[bool, str]:
 # System Prompt (DB schema for Claude)
 # ---------------------------------------------------------------------------
 
-DB_SCHEMA_PROMPT = """You are a SQL analyst for Solara, an e-commerce company that sells products across multiple online portals (Swiggy, Blinkit, Amazon, Zepto, Shopify, Myntra, Flipkart, Meesho, Nykaa Fashion, CRED, Vaaree, Offline).
+DB_SCHEMA_PROMPT = """You are a SQL analyst for Solara, an e-commerce company that sells products across multiple online portals (Swiggy, Blinkit, Amazon, Zepto, Shopify, Myntra, Flipkart Alpha, Flipkart Minutes, Meesho, Nykaa Fashion, CRED, Vaaree, Offline).
 
 You translate natural language questions into PostgreSQL SELECT queries, then explain the results in plain English.
 
@@ -94,7 +94,8 @@ You translate natural language questions into PostgreSQL SELECT queries, then ex
 
 ### portals
 - id (SERIAL PK)
-- name (VARCHAR 50, UNIQUE) — slug: 'swiggy', 'blinkit', 'amazon', 'zepto', 'shopify', 'myntra', 'flipkart', 'meesho', 'nykaa_fashion', 'cred', 'vaaree', 'offline'
+- name (VARCHAR 50, UNIQUE) — slug: 'swiggy', 'blinkit', 'amazon', 'zepto', 'shopify', 'myntra', 'flipkart', 'flipkart_minutes', 'meesho', 'nykaa_fashion', 'cred', 'vaaree', 'offline'
+  ('flipkart' is the regular marketplace, shown as "Flipkart Alpha"; 'flipkart_minutes' is Flipkart's quick-commerce storefront. Total Flipkart = both.)
 - display_name (VARCHAR 100) — human-readable: 'Swiggy', 'Blinkit', 'Amazon', etc.
 - is_active (BOOLEAN, default TRUE)
 

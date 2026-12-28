@@ -61,6 +61,19 @@ _UPSERT_SALES_TYPES = {
     UploadFileType.FLIPKART_APPLIANCES,
 }
 
+# ─── Flipkart Alpha / Minutes split ───────────────────────────────────────────
+# The Kitchen report carries a business_type column, so the parser routes each
+# row to `flipkart` (Alpha) or `flipkart_minutes`. Such a file replaces both
+# portals' rows for every product-day it covers. The Appliances report has no
+# business_type and stays on `flipkart`.
+_FLIPKART_SPLIT_TYPES = {UploadFileType.FLIPKART_KITCHEN}
+_FLIPKART_SPLIT_PORTALS = ("flipkart", "flipkart_minutes")
+
+# Portals that share another portal's SKU mapping: a Minutes FSN is the same
+# FSN as on Flipkart, so resolve through `flipkart` if `flipkart_minutes` has
+# no mapping row of its own yet.
+_MAPPING_FALLBACK_PORTAL = {"flipkart_minutes": "flipkart"}
+
 # ─── File types that produce city_daily_sales rows ────────────────────────────
 _CITY_SALES_TYPES = {
     UploadFileType.BLINKIT_SALES,
@@ -212,6 +225,11 @@ def _process_sales(
                 continue
         else:
             product_id = resolver.product_id(portal_id, sku)
+            mapping_portal = _MAPPING_FALLBACK_PORTAL.get(portal_name)
+            if product_id is None and mapping_portal:
+                fallback_id = resolver.portal_id(mapping_portal)
+                if fallback_id is not None:
+                    product_id = resolver.product_id(fallback_id, sku)
             if product_id is None:
                 errors.append(UploadError(row=idx, reason=f"SKU '{sku}' not mapped for portal '{portal_name}'"))
                 continue
@@ -241,6 +259,14 @@ def _process_sales(
 
     # ── Deduplicate / overwrite against daily_sales ───────────────────────────
     keys = [(r["_portal_id"], r["_product_id"], r["_sale_date"]) for r in resolved]
+
+    # A Flipkart Kitchen file reports Alpha and Minutes together, so for every
+    # product-day it covers it replaces BOTH portals' rows. Otherwise a re-upload
+    # in which a product-day no longer has Minutes sales would leave the old
+    # Minutes row behind and double-count it.
+    if file_type in _FLIPKART_SPLIT_TYPES:
+        split_ids = [pid for pid in (resolver.portal_id(n) for n in _FLIPKART_SPLIT_PORTALS) if pid is not None]
+        keys = list({(pid, prod, day) for _, prod, day in keys for pid in split_ids})
 
     skipped = 0
     to_insert = resolved
@@ -653,6 +679,7 @@ async def upload_sku_mapping(
     _PORTAL_COLS = [
         (["ASIN"],                                                              "amazon"),
         (["FSN"],                                                               "flipkart"),
+        (["FSN"],                                                               "flipkart_minutes"),  # same FSN, Minutes storefront
         (["Myntra (Style ID)", "STYLE ID(Myntra)", "Myntra Style ID", "Myntra"],"myntra"),
         (["(Blinkit) Style ID", "Blinkit Style ID", "STYLE ID(Blinkit)"],       "blinkit"),
         (["Swiggy Code", "SWIGGY CODE"],                                        "swiggy"),
