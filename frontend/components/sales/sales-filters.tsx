@@ -9,7 +9,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import type { Portal } from "@/lib/api";
+import type { Portal, PortalGroup } from "@/lib/api";
 import { AMAInput } from "@/components/sales/ama-input";
 
 const PRESETS = [
@@ -32,6 +32,11 @@ const HIDDEN_PORTAL_SLUGS = new Set([
 
 interface Props {
   portals: Portal[];
+  /** Cumulative entries (All Flipkart, All Amazon) shown above the individual
+   *  portals. Optional so callers that have not fetched them still render.
+   *  Their ids are negative; the query endpoints resolve them to the member
+   *  portal ids, so they ride the existing portal_id param unchanged. */
+  portalGroups?: PortalGroup[];
   latestDate?: string | null;  // latest sale_date in DB (anchors presets)
 }
 
@@ -62,7 +67,7 @@ function computePresetDates(
   return { start, end };
 }
 
-export function SalesFilters({ portals, latestDate }: Props) {
+export function SalesFilters({ portals, portalGroups = [], latestDate }: Props) {
   const router = useRouter();
   const params = useSearchParams();
   const prevLatestRef = useRef<string | null | undefined>(undefined);
@@ -175,6 +180,11 @@ export function SalesFilters({ portals, latestDate }: Props) {
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="all">All Portals</SelectItem>
+          {portalGroups.map((g) => (
+            <SelectItem key={g.id} value={String(g.id)}>
+              {g.display_name}
+            </SelectItem>
+          ))}
           {portals
             .filter((p) => !HIDDEN_PORTAL_SLUGS.has(p.name))
             .map((p) => (

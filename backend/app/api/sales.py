@@ -59,6 +59,73 @@ _PORTAL_ALIASES: dict[str, str] = {
 }
 
 
+# Portal groups: one dropdown entry that selects several real portals at once,
+# so a marketplace split across channels can be read cumulatively.
+#
+# Flipkart sells through three portals that are genuinely separate feeds, not
+# duplicates: 'flipkart' (CSV uploads), 'flipkart_minutes' (quick commerce) and
+# 'flipkart_seller' (a second seller account). Amazon likewise splits Vendor
+# Central ('amazon') from Seller Central ('amazon_3p').
+#
+# The ids are NEGATIVE on purpose. `portal_id` is typed Optional[int] on seven
+# endpoints and arrives from the dropdown as a bare integer; a negative value
+# can never collide with a portals.id (a serial, always positive), so a group
+# rides the existing parameter with no signature change and no new query param
+# to keep in step across endpoints and clients.
+#
+# This is NOT the same mechanism as _PORTAL_ALIASES above: an alias folds a
+# portal's rows into another unconditionally, to catch data landing in the
+# wrong place. A group changes nothing about where rows live -- it only widens
+# one request's filter, and only when the user picks it.
+_PORTAL_GROUPS: dict[int, tuple[str, tuple[str, ...]]] = {
+    -1: ("All Flipkart", ("flipkart", "flipkart_minutes", "flipkart_seller")),
+    -2: ("All Amazon", ("amazon", "amazon_3p")),
+}
+
+
+def portal_groups(db) -> list[dict]:
+    """The groups that currently resolve to at least one real portal.
+
+    Driven off the DB rather than the literal above so a group never offers a
+    portal that does not exist yet in this environment.
+    """
+    by_name = {p.name: p for p in db.query(Portal.id, Portal.name).all()}
+    out = []
+    for gid, (label, members) in _PORTAL_GROUPS.items():
+        ids = [by_name[m].id for m in members if m in by_name]
+        if ids:
+            out.append({
+                "id": gid,
+                "display_name": label,
+                "member_ids": ids,
+                "member_names": [m for m in members if m in by_name],
+            })
+    return out
+
+
+def _portal_filter_ids(db, portal_id: Optional[int]) -> Optional[list[int]]:
+    """Resolve a dropdown selection to the portal ids to filter on.
+
+    None  -> None, meaning "no portal filter" (All Portals).
+    > 0   -> that one portal.
+    < 0   -> every existing member of that group.
+
+    An unknown negative id resolves to an empty list, which filters everything
+    out. That is deliberate: silently widening it to All Portals would answer a
+    question nobody asked with a number that looks plausible.
+    """
+    if portal_id is None:
+        return None
+    if portal_id >= 0:
+        return [portal_id]
+    members = _PORTAL_GROUPS.get(portal_id)
+    if members is None:
+        return []
+    names = members[1]
+    rows = db.query(Portal.id).filter(Portal.name.in_(names)).all()
+    return [r[0] for r in rows]
+
+
 def _included_portal_ids(db) -> list[int]:
     """Return portal IDs whose data the dashboard should show.
 
@@ -76,15 +143,28 @@ def _included_portal_ids(db) -> list[int]:
     return list(ids)
 
 
-def _mapped_product_ids(db, portal_id: int) -> list[int]:
-    """Return product IDs that have a valid product_portal_mapping entry for
-    the given portal_id.  Only products explicitly listed in the SKU mapping
-    file (with a non-empty portal_sku) are considered 'mapped'.
-    When portal_id is None (All Portals), returns an empty list meaning no filter."""
+def _mapped_product_ids(db, portal_ids: "list[int] | int | None") -> list[int]:
+    """Return product IDs that have a valid product_portal_mapping entry.
+
+    Only products explicitly listed in the SKU mapping file (with a non-empty
+    portal_sku) are considered 'mapped'.  When portal_ids is None or empty
+    (All Portals), returns an empty list meaning no filter.
+
+    Takes a list so a portal group resolves to the UNION of its members'
+    mappings: a product mapped on any one Flipkart channel is mapped for
+    "All Flipkart".  Intersecting instead would hide products sold on only one
+    of the channels, which is most of them.
+    """
+    if portal_ids is None:
+        return []
+    ids = [portal_ids] if isinstance(portal_ids, int) else list(portal_ids)
+    if not ids:
+        return []
     rows = (
         db.query(ProductPortalMapping.product_id)
-        .filter(ProductPortalMapping.portal_id == portal_id)
+        .filter(ProductPortalMapping.portal_id.in_(ids))
         .filter(ProductPortalMapping.is_active == True)
+        .distinct()
         .all()
     )
     return [r[0] for r in rows]
@@ -101,8 +181,9 @@ def _base_query(db, start_date, end_date, portal_id, product_id=None):
         q = q.filter(DailySales.sale_date >= start_date)
     if end_date:
         q = q.filter(DailySales.sale_date <= end_date)
-    if portal_id:
-        q = q.filter(DailySales.portal_id == portal_id)
+    pids = _portal_filter_ids(db, portal_id)
+    if pids is not None:
+        q = q.filter(DailySales.portal_id.in_(pids))
     if product_id:
         q = q.filter(DailySales.product_id == product_id)
     return q
@@ -138,9 +219,10 @@ def sales_summary(
         q = q.filter(DailySales.sale_date >= start_date)
     if end_date:
         q = q.filter(DailySales.sale_date <= end_date)
-    if portal_id:
-        q = q.filter(DailySales.portal_id == portal_id)
-        mapped = _mapped_product_ids(db, portal_id)
+    pids = _portal_filter_ids(db, portal_id)
+    if pids is not None:
+        q = q.filter(DailySales.portal_id.in_(pids))
+        mapped = _mapped_product_ids(db, pids)
         if mapped:
             q = q.filter(DailySales.product_id.in_(mapped))
     if product_id:
@@ -290,8 +372,9 @@ def sales_by_city(
         q = q.filter(CityDailySales.sale_date >= start_date)
     if end_date:
         q = q.filter(CityDailySales.sale_date <= end_date)
-    if portal_id:
-        q = q.filter(CityDailySales.portal_id == portal_id)
+    pids = _portal_filter_ids(db, portal_id)
+    if pids is not None:
+        q = q.filter(CityDailySales.portal_id.in_(pids))
 
     rows = q.group_by(City.id, City.name).order_by(func.sum(CityDailySales.revenue).desc()).all()
 
@@ -337,9 +420,10 @@ def sales_by_product(
         q = q.filter(DailySales.sale_date >= start_date)
     if end_date:
         q = q.filter(DailySales.sale_date <= end_date)
-    if portal_id:
-        q = q.filter(DailySales.portal_id == portal_id)
-        mapped = _mapped_product_ids(db, portal_id)
+    pids = _portal_filter_ids(db, portal_id)
+    if pids is not None:
+        q = q.filter(DailySales.portal_id.in_(pids))
+        mapped = _mapped_product_ids(db, pids)
         if mapped:
             q = q.filter(DailySales.product_id.in_(mapped))
     order_col = "total_quantity" if sort_by == "units" else "total_revenue"
@@ -393,9 +477,10 @@ def sales_trend(
         q = q.filter(DailySales.sale_date >= start_date)
     if end_date:
         q = q.filter(DailySales.sale_date <= end_date)
-    if portal_id:
-        q = q.filter(DailySales.portal_id == portal_id)
-        mapped = _mapped_product_ids(db, portal_id)
+    pids = _portal_filter_ids(db, portal_id)
+    if pids is not None:
+        q = q.filter(DailySales.portal_id.in_(pids))
+        mapped = _mapped_product_ids(db, pids)
         if mapped:
             q = q.filter(DailySales.product_id.in_(mapped))
 
@@ -441,9 +526,10 @@ def sales_by_category(
         q = q.filter(DailySales.sale_date >= start_date)
     if end_date:
         q = q.filter(DailySales.sale_date <= end_date)
-    if portal_id:
-        q = q.filter(DailySales.portal_id == portal_id)
-        mapped = _mapped_product_ids(db, portal_id)
+    pids = _portal_filter_ids(db, portal_id)
+    if pids is not None:
+        q = q.filter(DailySales.portal_id.in_(pids))
+        mapped = _mapped_product_ids(db, pids)
         if mapped:
             q = q.filter(DailySales.product_id.in_(mapped))
 
@@ -557,8 +643,9 @@ def latest_sale_date(
         DailySales.portal_id.in_(included),
         DailySales.sale_date <= max_valid,
     )
-    if portal_id:
-        q = q.filter(DailySales.portal_id == portal_id)
+    pids = _portal_filter_ids(db, portal_id)
+    if pids is not None:
+        q = q.filter(DailySales.portal_id.in_(pids))
     latest = q.scalar()
     return {"date": str(latest) if latest else None}
 
@@ -568,9 +655,20 @@ def list_products(db: Session = Depends(get_db)):
     return db.query(Product).order_by(Product.product_name).all()
 
 
+@router.get("/portal-groups")
+def list_portal_groups(db: Session = Depends(get_db)):
+    """Dropdown entries that select several portals at once.
+
+    Served from the backend rather than hardcoded in the UI so the group list
+    and the ids the query endpoints accept can never drift apart, and so a
+    group whose portals do not exist in this environment is simply not offered.
+    """
+    return portal_groups(db)
+
+
 @router.get("/portal-daily", response_model=PortalDailyResponse)
 def portal_daily_sales(
-    portal: str = Query("all", description="Portal name slug (e.g. swiggy, blinkit) or 'all' for cross-portal aggregation"),
+    portal: str = Query("all", description="Portal name slug (e.g. swiggy, blinkit), a negative portal-group id from /portal-groups (e.g. -1 for All Flipkart), or 'all' for cross-portal aggregation"),
     start_date: Optional[date] = Query(None, description="Start of date range (YYYY-MM-DD)"),
     end_date: Optional[date] = Query(None, description="End of date range (YYYY-MM-DD)"),
     db: Session = Depends(get_db),
@@ -583,7 +681,27 @@ def portal_daily_sales(
 
     is_all_portals = portal.lower() == "all"
 
-    if is_all_portals:
+    # A portal group arrives as its negative id (see _PORTAL_GROUPS).  It
+    # aggregates like "all" but over a narrower set of portals, and like "all"
+    # it leaves portal_obj_id None: portal_sku and portal stock are per-portal
+    # facts with no single value across three channels, so they stay blank
+    # rather than being filled from an arbitrarily chosen member.
+    group = None
+    if portal.lstrip("-").isdigit() and int(portal) < 0:
+        group = _PORTAL_GROUPS.get(int(portal))
+        if group is None:
+            return PortalDailyResponse(portal_name=portal, dates=[], rows=[])
+
+    if group is not None:
+        label, member_names = group
+        portal_ids_for_query = [
+            p.id for p in db.query(Portal).all() if p.name in member_names
+        ]
+        if not portal_ids_for_query:
+            return PortalDailyResponse(portal_name=label, dates=[], rows=[])
+        portal_display_name = label
+        portal_obj_id = None  # no single portal_sku / portal stock across members
+    elif is_all_portals:
         # Cross-portal aggregation: include all active portals + aliases
         portal_ids_for_query = _included_portal_ids(db)
         portal_display_name = "All Portals"
