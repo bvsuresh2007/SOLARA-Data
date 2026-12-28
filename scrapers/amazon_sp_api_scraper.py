@@ -96,8 +96,13 @@ class AmazonSPAPIScraper:
 
     # ── Reports API (Real-Time Sales) ────────────────────────────────────────
 
-    def _create_report(self, report_type: str, start_time: str, end_time: str) -> str:
-        """Create a report request. Returns report ID."""
+    def _create_report(self, report_type: str, start_time: str, end_time: str,
+                       report_options: dict | None = None) -> str:
+        """Create a report request. Returns report ID.
+
+        report_options is passed through as the SP-API `reportOptions` object
+        (e.g. {"reportPeriod":"DAY","distributorView":"SOURCING","sellingProgram":"RETAIL"}).
+        """
         url = f"{SP_API_ENDPOINT}/reports/2021-06-30/reports"
         body = {
             "reportType": report_type,
@@ -105,6 +110,8 @@ class AmazonSPAPIScraper:
             "dataEndTime": end_time,
             "marketplaceIds": [MARKETPLACE_ID],
         }
+        if report_options:
+            body["reportOptions"] = report_options
         resp = requests.post(url, headers=self._headers(), json=body)
         if resp.status_code == 429:
             retry_after = int(resp.headers.get("Retry-After", 60))
@@ -558,6 +565,162 @@ class AmazonSPAPIScraper:
                      len(rows), total_open_po, total_soh)
 
         return rows
+
+    # ── Sourcing-view sales fallback (recoded ASINs) ─────────────────────────
+    #
+    # Amazon sometimes recodes an ASIN under a manufacturer code that is not ours.
+    # manufacturingView (used above) then stops returning it, so the SKU silently
+    # vanishes from sales. The SOURCING distributor view of GET_VENDOR_SALES_REPORT
+    # still lists every ASIN Amazon buys from us, recoded or not. It reports
+    # shippedUnits + customerReturns only (no ordered units, no revenue) and lags
+    # ~2 days. We use it ONLY to fill ASINs the normal reports have not returned.
+
+    SOURCING_SALES_OPTIONS = {"reportPeriod": "DAY",
+                              "distributorView": "SOURCING",
+                              "sellingProgram": "RETAIL"}
+
+    def _find_existing_reports(self, report_type: str, start_time: str, end_time: str,
+                               created_since_hours: int = 12) -> list[dict]:
+        """List recent reports of this type whose window matches, newest-usable first.
+
+        This is a GET (it does NOT raise a new report), so it is safe to call to
+        reuse a report already in Amazon's queue instead of raising another one -
+        GET_VENDOR_SALES_REPORT runs one at a time and a redundant raise can block
+        the queue for 20-35 min. Returns dicts ordered DONE, IN_PROGRESS, IN_QUEUE.
+        """
+        since = (datetime.now(timezone.utc) - timedelta(hours=created_since_hours)
+                 ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        url = (f"{SP_API_ENDPOINT}/reports/2021-06-30/reports"
+               f"?reportTypes={report_type}&pageSize=100&createdSince={since}")
+        try:
+            resp = requests.get(url, headers=self._headers())
+            resp.raise_for_status()
+            reports = resp.json().get("reports", []) or []
+        except Exception as e:
+            logger.warning("findExistingReports(%s) failed: %s", report_type, e)
+            return []
+        rank = {"DONE": 0, "IN_PROGRESS": 1, "IN_QUEUE": 2}
+        # The reports LIST returns dataStart/EndTime as '...+00:00' while we pass
+        # '...Z'; compare only the second-precision instant (first 19 chars).
+        out = [r for r in reports
+               if (r.get("dataStartTime") or "")[:19] == start_time[:19]
+               and (r.get("dataEndTime") or "")[:19] == end_time[:19]
+               and r.get("processingStatus") in rank]
+        out.sort(key=lambda r: rank[r["processingStatus"]])
+        return out
+
+    def _sourcing_doc_matches(self, content: str) -> bool:
+        """Confirm a downloaded GET_VENDOR_SALES_REPORT document is the SOURCING view.
+        The reports LIST omits reportOptions, so a reused report's view can only be
+        verified from the downloaded document's reportSpecification."""
+        try:
+            spec = json.loads(content).get("reportSpecification", {}) or {}
+            return (spec.get("reportOptions", {}) or {}).get("distributorView") == "SOURCING"
+        except Exception:
+            return False
+
+    def _save_raw_sourcing(self, content: str, report_date: date) -> None:
+        try:
+            RAW_DIR.mkdir(parents=True, exist_ok=True)
+            (RAW_DIR / f"amazon_sourcing_raw_{report_date}.json").write_text(content, encoding="utf-8")
+        except Exception:
+            pass
+
+    def _parse_sourcing_sales(self, content: str, report_date: date) -> list[dict]:
+        """Parse GET_VENDOR_SALES_REPORT (SOURCING view). Rows under salesByAsin have
+        shippedUnits + customerReturns only; shipped stands in for ordered, revenue 0."""
+        def _num(v):
+            if isinstance(v, dict):
+                v = v.get("amount", v.get("value", 0))
+            try:
+                return int(float(v or 0))
+            except Exception:
+                return 0
+        data = json.loads(content)
+        rows_in = data.get("salesByAsin", []) or []
+        out = []
+        for it in rows_in:
+            asin = (it.get("asin") or "").strip()
+            if not asin:
+                continue
+            shipped = _num(it.get("shippedUnits"))
+            returns = _num(it.get("customerReturns"))
+            if shipped <= 0 and returns <= 0:
+                continue
+            out.append({
+                "date": report_date.isoformat(), "asin": asin, "product_title": "",
+                "ordered_units": shipped,      # shipped stands in for ordered
+                "ordered_revenue": 0.0,        # SOURCING view reports no revenue
+                "shipped_units": shipped, "shipped_revenue": 0, "unfilled_units": 0,
+                "avg_selling_price": 0, "sellable_on_hand": 0, "soh_value": 0,
+                "open_po_qty": 0, "customer_returns": returns,
+            })
+        logger.info("Parsed SOURCING sales: %d ASINs from %d salesByAsin rows",
+                    len(out), len(rows_in))
+        return out
+
+    def pull_sourcing_sales(self, report_date, max_polls: int = 30, interval: int = 20,
+                            raise_if_absent: bool = True) -> dict:
+        """Pull one day of SOURCING-view sales (recoded-ASIN fallback).
+
+        Reuses a matching GET_VENDOR_SALES_REPORT from the last 12h before raising a
+        new one (queue hygiene). Returns one of:
+          {"status":"success","rows":[...],"source":"reuse|new"}
+          {"status":"pending","report_id":...}   # raised/in-queue, reuse next run
+          {"status":"error","error":...}
+        raise_if_absent=False makes it reuse-only (never raises) - safest.
+        """
+        if isinstance(report_date, str):
+            report_date = date.fromisoformat(report_date)
+        start_time = f"{report_date.isoformat()}T00:00:00Z"
+        end_time = f"{report_date.isoformat()}T23:59:59Z"
+
+        # 1) Reuse a matching report already in the queue / done.
+        for r in self._find_existing_reports("GET_VENDOR_SALES_REPORT", start_time, end_time):
+            rid, status = r.get("reportId"), r.get("processingStatus")
+            try:
+                doc_id = r.get("reportDocumentId")
+                if status != "DONE" or not doc_id:
+                    res = self._poll_report(rid, max_polls=max_polls, interval=interval)
+                    doc_id = res.get("reportDocumentId")
+                if not doc_id:
+                    continue
+                content = self._download_report_document(doc_id)
+                if not self._sourcing_doc_matches(content):
+                    logger.info("report %s is not SOURCING view - skipping", rid)
+                    continue
+                self._save_raw_sourcing(content, report_date)
+                return {"status": "success", "source": "reuse",
+                        "rows": self._parse_sourcing_sales(content, report_date)}
+            except TimeoutError:
+                logger.info("SOURCING report %s still processing - reuse next run", rid)
+                return {"status": "pending", "report_id": rid, "raised": False}
+            except Exception as e:
+                logger.info("existing SOURCING report %s unusable: %s", rid, e)
+
+        if not raise_if_absent:
+            return {"status": "pending", "report_id": None}
+
+        # 2) None usable - raise a new SOURCING report (one per call).
+        try:
+            rid = self._create_report("GET_VENDOR_SALES_REPORT", start_time, end_time,
+                                      self.SOURCING_SALES_OPTIONS)
+        except Exception as e:
+            return {"status": "error", "error": f"createReport: {e}"}
+        try:
+            res = self._poll_report(rid, max_polls=max_polls, interval=interval)
+        except TimeoutError:
+            logger.info("new SOURCING report %s queued - reuse next run", rid)
+            return {"status": "pending", "report_id": rid, "raised": True}
+        except Exception as e:
+            return {"status": "error", "error": f"poll: {e}"}
+        doc_id = res.get("reportDocumentId")
+        if not doc_id:
+            return {"status": "error", "error": "no reportDocumentId"}
+        content = self._download_report_document(doc_id)
+        self._save_raw_sourcing(content, report_date)
+        return {"status": "success", "source": "new",
+                "rows": self._parse_sourcing_sales(content, report_date)}
 
     def pull_inventory(self, report_date: date | str | None = None) -> dict:
         """

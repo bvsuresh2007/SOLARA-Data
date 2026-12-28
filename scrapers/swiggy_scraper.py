@@ -984,7 +984,7 @@ class SwiggyScraper:
                 if (rect.width < 50) continue;
                 const txt = (el.innerText || '').trim();
                 if (txt.toLowerCase().startsWith('available reports') && el.children.length > 0) {
-                    return el.innerText.substring(0, 600);
+                    return el.innerText.substring(0, 3000);
                 }
             }
             return null;
@@ -1075,19 +1075,22 @@ class SwiggyScraper:
             our_report_ready = False
             for i, line in enumerate(lines):
                 if line == newest_name or line.startswith(newest_name):
-                    # Next line should be the status
-                    if i + 1 < len(lines):
-                        next_line = lines[i + 1].lower()
-                        if next_line.startswith("generated on"):
-                            our_report_ready = True
-                            self._log.info(
-                                "[Swiggy] Report '%s' is READY: %s",
-                                newest_name, lines[i + 1],
-                            )
-                        elif "generation in progress" in next_line:
-                            self._log.info("[Swiggy] Report '%s' still generating...", newest_name)
-                        else:
-                            self._log.info("[Swiggy] Report '%s' status: %s", newest_name, lines[i + 1])
+                    # The new UI has no "Generated on" status column; a report is ready
+                    # once its row shows a Download link. Scan this row's cells (up to the
+                    # next IMSales_ entry) for "download" (or the legacy "generated on").
+                    rowcells = []
+                    for nxt in lines[i + 1:i + 9]:
+                        if nxt.startswith("IMSales_"):
+                            break
+                        rowcells.append(nxt.lower())
+                    rowtext = " ".join(rowcells)
+                    if "download" in rowtext or "generated on" in rowtext:
+                        our_report_ready = True
+                        self._log.info("[Swiggy] Report '%s' is READY (download link present)", newest_name)
+                    elif "generation in progress" in rowtext:
+                        self._log.info("[Swiggy] Report '%s' still generating...", newest_name)
+                    else:
+                        self._log.info("[Swiggy] Report '%s' row: %s", newest_name, rowtext[:120])
                     break
 
             if our_report_ready:
@@ -1148,8 +1151,11 @@ class SwiggyScraper:
             dl_page.on("download", lambda d: downloads.append(d))
             dl_page.goto(SALES_URL, wait_until="domcontentloaded")
             dl_page.wait_for_timeout(7_000)
-            icons = dl_page.locator('[data-testid="download-icon"]')
-            self._log.info("[Swiggy] Fresh page ready: %d download-icon(s)", icons.count())
+            # New UI shows a "Download" text link; old UI a download-icon. Match either;
+            # .first is the newest report's control (first in DOM order).
+            icons = dl_page.locator('[data-testid="download-icon"]').or_(
+                dl_page.get_by_text("Download", exact=True))
+            self._log.info("[Swiggy] Fresh page ready: %d download control(s)", icons.count())
             for attempt in range(1, 5):
                 downloads.clear()
                 try:
