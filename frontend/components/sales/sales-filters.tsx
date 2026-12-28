@@ -21,6 +21,15 @@ const PRESETS = [
   { label: "All",    key: "all",    clear: true },
 ] as const;
 
+// Dead portals hidden from the Sales portal dropdown. All stopped selling in
+// 2026 (Mar–Jul) but are still is_active=true in the DB, so the backend's
+// active_only filter keeps returning them. Excluded here by slug so the
+// selector only lists portals that still produce data. Historical sales for
+// these portals remain intact in the breakdowns — they're just not selectable.
+const HIDDEN_PORTAL_SLUGS = new Set([
+  "myntra", "meesho", "nykaa_fashion", "cred", "vaaree", "offline",
+]);
+
 interface Props {
   portals: Portal[];
   latestDate?: string | null;  // latest sale_date in DB (anchors presets)
@@ -166,11 +175,13 @@ export function SalesFilters({ portals, latestDate }: Props) {
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="all">All Portals</SelectItem>
-          {portals.map((p) => (
-            <SelectItem key={p.id} value={String(p.id)}>
-              {p.display_name}
-            </SelectItem>
-          ))}
+          {portals
+            .filter((p) => !HIDDEN_PORTAL_SLUGS.has(p.name))
+            .map((p) => (
+              <SelectItem key={p.id} value={String(p.id)}>
+                {p.display_name}
+              </SelectItem>
+            ))}
         </SelectContent>
       </Select>
 
