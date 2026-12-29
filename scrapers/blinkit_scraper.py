@@ -507,12 +507,26 @@ class BlinkitScraper:
             self._page.wait_for_timeout(5000)
             self._dismiss_modals()
 
+            # Readiness gate. The SOH page dropped Ant Design (~2026-12-23), so the
+            # old ".ant-table-row" selector stopped matching and SOH silently went
+            # NOFILE while the page itself loads fine. Gate on the real action — the
+            # "Download SOH Data" button — instead of a table CSS class.
             try:
-                self._page.wait_for_selector(".ant-table-row", timeout=15_000)
+                self._page.get_by_text("Download SOH Data", exact=True).wait_for(
+                    state="visible", timeout=20_000)
             except Exception:
-                self._log.error("[Blinkit][SOH] SOH table not found — cannot queue report")
+                self._log.error("[Blinkit][SOH] 'Download SOH Data' button not found "
+                                "— SOH page not ready, cannot queue report")
                 self._shot("soh_no_table")
                 return None
+            # Best-effort: let the stock table render its rows (non-fatal).
+            try:
+                self._page.wait_for_function(
+                    "() => document.querySelectorAll('table tr td').length > 0",
+                    timeout=10_000)
+            except Exception:
+                self._log.warning("[Blinkit][SOH] stock table rows not detected — "
+                                  "queuing download anyway")
 
             self._log.info("[Blinkit][SOH] Clicking 'Download SOH Data' to queue async report")
             btn = self._page.get_by_text("Download SOH Data", exact=True)
