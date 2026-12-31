@@ -315,22 +315,42 @@ class ZeptoScraper(BaseScraper):
             self.page.reload(wait_until="networkidle")
             self.page.wait_for_timeout(3000)
 
-            row = self.page.locator(
+            # Scan ALL matching SALES rows for this date, not just the topmost one.
+            # Zepto often lists several for the same date — an older already-"Completed"
+            # report plus our freshly-requested "New" one (still generating). Picking
+            # .first always grabbed the newest ("New") row and waited on a Download
+            # button that never armed, ignoring an already-ready report sitting below.
+            rows = self.page.locator(
                 f'tr:has-text("SALES"):has-text("{date_display} - {date_display}")'
-            ).first
-            if row.is_visible():
-                # Also confirm the Download button is present and enabled before breaking —
-                # the row appears while the report is still "Processing" (no button yet).
-                dl_btn = row.locator('button:has-text("Download")')
+            )
+            try:
+                n = rows.count()
+            except Exception:
+                n = 0
+            any_visible = False
+            for i in range(n):
+                r = rows.nth(i)
+                try:
+                    if not r.is_visible():
+                        continue
+                except Exception:
+                    continue
+                any_visible = True
+                dl_btn = r.locator('button:has-text("Download")')
                 if dl_btn.count() > 0 and dl_btn.first.is_enabled():
-                    download_row = row
+                    download_row = r
                     logger.info("[Zepto] Report row + Download button ready on attempt %d", refresh_attempt)
                     break
-                logger.info("[Zepto] Row visible but Download button not ready yet, continuing poll...")
-                continue
+            if download_row is not None:
+                break
+            if any_visible:
+                logger.info("[Zepto] Row(s) visible but Download button not ready yet; waiting...")
 
+            # ALWAYS wait between polls (previously a visible-but-not-ready row hit a
+            # `continue` that skipped this wait, burning all 15 polls in ~90s before a
+            # freshly-requested report could finish generating).
             if refresh_attempt < max_poll:
-                logger.info("[Zepto] Row not ready yet, waiting 60s before next poll...")
+                logger.info("[Zepto] Report not ready yet, waiting 60s before next poll...")
                 self.page.wait_for_timeout(60_000)
 
         if download_row is None:
@@ -399,17 +419,32 @@ class ZeptoScraper(BaseScraper):
             self.page.reload(wait_until="networkidle")
             self.page.wait_for_timeout(3000)
 
-            row = self.page.locator('tr:has-text("INVENTORY")').first
-            if row.is_visible():
-                dl_btn = row.locator('button:has-text("Download")')
+            # Scan ALL INVENTORY rows for one with an enabled Download button rather
+            # than only the topmost (newest "New"/generating) one — an already-
+            # "Completed" snapshot sitting below is ready to use immediately.
+            rows = self.page.locator('tr:has-text("INVENTORY")')
+            try:
+                n = rows.count()
+            except Exception:
+                n = 0
+            any_visible = False
+            for i in range(n):
+                r = rows.nth(i)
+                try:
+                    if not r.is_visible():
+                        continue
+                except Exception:
+                    continue
+                any_visible = True
+                dl_btn = r.locator('button:has-text("Download")')
                 if dl_btn.count() > 0 and dl_btn.first.is_enabled():
-                    download_row = row
+                    download_row = r
                     logger.info("[Zepto] Inventory row + Download button ready on attempt %d", refresh_attempt)
                     break
-                logger.info("[Zepto] Inventory row visible but Download not ready yet, continuing poll...")
-                if refresh_attempt < max_poll:
-                    self.page.wait_for_timeout(60_000)
-                continue
+            if download_row is not None:
+                break
+            if any_visible:
+                logger.info("[Zepto] Inventory row(s) visible but Download not ready yet; waiting...")
 
             if refresh_attempt < max_poll:
                 logger.info("[Zepto] Inventory row not ready yet, waiting 60s...")
