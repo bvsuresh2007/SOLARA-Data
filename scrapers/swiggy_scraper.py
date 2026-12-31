@@ -1147,34 +1147,85 @@ class SwiggyScraper:
         dl_page = None
         try:
             dl_page = self._ctx.new_page()
-            downloads = []
-            dl_page.on("download", lambda d: downloads.append(d))
             dl_page.goto(SALES_URL, wait_until="domcontentloaded")
             dl_page.wait_for_timeout(7_000)
-            # New UI shows a "Download" text link; old UI a download-icon. Match either;
-            # .first is the newest report's control (first in DOM order).
-            icons = dl_page.locator('[data-testid="download-icon"]').or_(
-                dl_page.get_by_text("Download", exact=True))
-            self._log.info("[Swiggy] Fresh page ready: %d download control(s)", icons.count())
-            for attempt in range(1, 5):
-                downloads.clear()
+
+            def _kill_overlays():
+                # The Swiggy vendor SPA floats a page-wide [data-floating-ui-portal]
+                # overlay that silently eats clicks (the download event never fires).
+                # Stripping the empty ones is what makes the WORKING SOH path reliable;
+                # the sales path previously skipped this, so every click was swallowed.
                 try:
-                    ic = icons.first
-                    ic.scroll_into_view_if_needed(timeout=5_000)
-                    self._log.info("[Swiggy] Download click attempt %d/4 (fresh page)", attempt)
-                    ic.click(force=True)
-                except Exception as e:
-                    self._log.warning("[Swiggy] download click error: %s", e)
-                for _ in range(35):  # up to ~35s for the download event to fire
-                    if downloads:
-                        dl = downloads[0]
+                    dl_page.evaluate(
+                        "() => document.querySelectorAll('[data-floating-ui-portal]')"
+                        ".forEach(e => { if ((e.innerText || '').trim().length < 3) e.remove(); })")
+                except Exception:
+                    pass
+
+            def _pick_download_control():
+                # Prefer the Download control inside the newest IMSales_ row (avoids
+                # grabbing a column header or an unrelated row); fall back to the first
+                # Download control on the page.
+                rows = dl_page.locator("tr, [class*='row' i]")
+                try:
+                    n = rows.count()
+                except Exception:
+                    n = 0
+                for i in range(n):
+                    try:
+                        txt = (rows.nth(i).inner_text() or "").lower()
+                    except Exception:
+                        continue
+                    if "imsales" not in txt or "download" not in txt:
+                        continue
+                    if "waiting" in txt or "generation in progress" in txt:
+                        continue
+                    ctrl = rows.nth(i).get_by_text("Download", exact=True).or_(
+                        rows.nth(i).locator('[data-testid="download-icon"]'))
+                    for j in range(ctrl.count()):
+                        try:
+                            if ctrl.nth(j).is_visible():
+                                return ctrl.nth(j)
+                        except Exception:
+                            continue
+                allctrls = dl_page.locator('[data-testid="download-icon"]').or_(
+                    dl_page.get_by_text("Download", exact=True))
+                return allctrls.first if allctrls.count() else None
+
+            for attempt in range(1, 5):
+                _kill_overlays()
+                ctrl = _pick_download_control()
+                if ctrl is None:
+                    self._log.warning("[Swiggy] No download control found (attempt %d/4)", attempt)
+                    dl_page.wait_for_timeout(2_000)
+                    continue
+                try:
+                    ctrl.scroll_into_view_if_needed(timeout=5_000)
+                except Exception:
+                    pass
+                self._log.info("[Swiggy] Download click attempt %d/4 (fresh page)", attempt)
+                # Mirror the proven SOH download: wrap expect_download around a
+                # JS-dispatch -> force -> normal click ladder (JS dispatch bypasses
+                # the overlay even if a stray portal re-mounts).
+                for how in ("js", "force", "normal"):
+                    _kill_overlays()
+                    try:
+                        with dl_page.expect_download(timeout=20_000) as dl_info:
+                            if how == "js":
+                                ctrl.evaluate("el => el.click()")
+                            elif how == "force":
+                                ctrl.click(force=True, timeout=6_000)
+                            else:
+                                ctrl.click(timeout=6_000)
+                        dl = dl_info.value
                         suggested = dl.suggested_filename or ""
                         if suggested.lower().endswith(".csv"):
                             output_path = output_path.with_suffix(".csv")
                         dl.save_as(str(output_path))
-                        self._log.info("[Swiggy] Downloaded (fresh page): %s", output_path)
+                        self._log.info("[Swiggy] Downloaded (fresh page, %s click): %s", how, output_path)
                         return output_path
-                    dl_page.wait_for_timeout(1_000)
+                    except Exception as e:
+                        self._log.warning("[Swiggy] %s-click no download: %s", how, str(e)[:90])
                 self._log.warning("[Swiggy] No download on attempt %d/4; retrying (no reload)", attempt)
                 dl_page.wait_for_timeout(2_000)
         except Exception as e:
