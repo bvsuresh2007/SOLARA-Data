@@ -309,7 +309,7 @@ class ZeptoScraper(BaseScraper):
         # Poll until the report row appears — Zepto can take up to 10-15 minutes
         # to generate a report. Poll every 60s for up to 15 minutes (15 attempts).
         download_row = None
-        max_poll = 15
+        max_poll = 25  # ~25 min — Zepto is often slow to generate a first-request report (no Completed fallback yet)
         for refresh_attempt in range(1, max_poll + 1):
             logger.info("[Zepto] Polling for report row (attempt %d/%d)", refresh_attempt, max_poll)
             self.page.reload(wait_until="networkidle")
@@ -355,7 +355,7 @@ class ZeptoScraper(BaseScraper):
 
         if download_row is None:
             self._screenshot("download_row_not_found")
-            raise RuntimeError(f"No SALES report row found for {date_display} after {max_poll} poll attempts (~15 min).")
+            raise RuntimeError(f"No SALES report row found for {date_display} after {max_poll} poll attempts (~25 min).")
 
         output_path = self.portal_data_path / f"zepto_sales_{date_iso}.xlsx"
         self._download_from_row(download_row, output_path)
@@ -413,7 +413,7 @@ class ZeptoScraper(BaseScraper):
         # --- Poll for INVENTORY row ---
         logger.info("[Zepto] Waiting for INVENTORY report row")
         download_row = None
-        max_poll = 10  # 10 × 60s = up to 10 minutes
+        max_poll = 15  # 15 × 60s = up to 15 minutes
         for refresh_attempt in range(1, max_poll + 1):
             logger.info("[Zepto] Polling inventory row (attempt %d/%d)", refresh_attempt, max_poll)
             self.page.reload(wait_until="networkidle")
